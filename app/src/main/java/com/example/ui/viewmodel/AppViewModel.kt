@@ -11,10 +11,15 @@ import com.example.data.model.LineupEntity
 import com.example.data.model.PlayerEntity
 import com.example.data.model.TossEntity
 import com.example.data.repository.AppRepository
+import com.example.util.BackupConstants
+import com.example.util.BackupFormatEngine
+import com.example.util.BackupRestoreCoordinator
+import com.example.util.BackupUiState
 import com.example.util.CandidatePairAnalysis
 import com.example.util.FairnessConfig
 import com.example.util.FairnessMode
 import com.example.util.FairnessSettings
+import com.example.util.RestoreMode
 import com.example.util.GeneratedTeam
 import com.example.util.MatchFairnessConfig
 import com.example.util.MatchFairnessProfile
@@ -116,9 +121,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val playerDirectoryUiState: StateFlow<PlayerDirectoryUiState> = playerDirectoryStore.directoryUiState
     val playerProfileUiState: StateFlow<PlayerProfileUiState> = playerDirectoryStore.profileUiState
 
+    private val backupCoordinator = BackupRestoreCoordinator(application, repository)
+    private val _backupUiState = MutableStateFlow(BackupUiState())
+    val backupUiState: StateFlow<BackupUiState> = _backupUiState
+
+    private val appPrefs = application.getSharedPreferences(BackupConstants.APP_PREFS_NAME, Context.MODE_PRIVATE)
+
     init {
         loadLatestSession()
         runDiagnostics()
+        refreshBackupState()
+        loadSavedPitchTheme()
     }
 
     private fun runDiagnostics() {
@@ -171,6 +184,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Theme Config state
     val pitchThemeColor = MutableStateFlow("Neon Green") // "Neon Green", "Neon Blue", "Crimson Hot"
+
+    private fun loadSavedPitchTheme() {
+        pitchThemeColor.value = appPrefs.getString(BackupConstants.KEY_PITCH_THEME_COLOR, "Neon Green") ?: "Neon Green"
+    }
+
+    fun updatePitchThemeColor(colorName: String) {
+        pitchThemeColor.value = colorName
+        appPrefs.edit().putString(BackupConstants.KEY_PITCH_THEME_COLOR, colorName).apply()
+    }
 
     // Match Setup State
     val matchTeamAName = MutableStateFlow("Team Alpha")
@@ -2303,5 +2325,312 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.clearTossHistory()
         }
+    }
+
+    // --- Data Backup, Export & Restore Actions ---
+
+    fun refreshBackupState() {
+        viewModelScope.launch {
+            val summary = backupCoordinator.getDataSummary()
+            val localBackups = backupCoordinator.listLocalBackups()
+            _backupUiState.value = _backupUiState.value.copy(
+                dataSummary = summary,
+                lastBackupTimestampMs = backupCoordinator.getLastSuccessfulBackupMs(),
+                lastBackupFileName = backupCoordinator.getLastBackupFileName(),
+                backupFormatVersion = BackupConstants.CURRENT_BACKUP_FORMAT_VERSION,
+                databaseSchemaVersion = AppDatabase.SCHEMA_VERSION,
+                localBackups = localBackups
+            )
+        }
+    }
+
+    fun createLocalBackup() {
+        if (_backupUiState.value.isBusy) return
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Creating and verifying backup...",
+                statusMessage = null,
+                errorMessage = null
+            )
+            val result = backupCoordinator.createLocalBackup()
+            val summary = backupCoordinator.getDataSummary()
+            val localBackups = backupCoordinator.listLocalBackups()
+            if (result.success && result.fileInfo != null) {
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    dataSummary = summary,
+                    lastBackupTimestampMs = result.fileInfo.createdAtMillis,
+                    lastBackupFileName = result.fileInfo.fileName,
+                    localBackups = localBackups,
+                    statusMessage = "Backup created and verified: ${result.fileInfo.fileName}"
+                )
+            } else {
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    dataSummary = summary,
+                    localBackups = localBackups,
+                    errorMessage = result.errorMessage ?: "Backup creation failed."
+                )
+            }
+        }
+    }
+
+    fun prepareExportSnapshot(
+        sourceFilePath: String? = null,
+        onReady: (suggestedFileName: String) -> Unit
+    ) {
+        if (_backupUiState.value.isBusy) return
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Preparing backup file for export...",
+                statusMessage = null,
+                errorMessage = null
+            )
+            val pairResult: Result<Pair<String, String>> = if (!sourceFilePath.isNullOrBlank()) {
+                backupCoordinator.readLocalBackupJson(sourceFilePath).map { json ->
+                    java.io.File(sourceFilePath).name to json
+                }
+            } else {
+                val created = backupCoordinator.createLocalBackup()
+                if (created.success && created.fileInfo != null && created.jsonContent != null) {
+                    Result.success(created.fileInfo.fileName to created.jsonContent)
+                } else {
+                    Result.failure(IllegalStateException(created.errorMessage ?: "Failed to prepare backup for export."))
+                }
+            }
+
+            val summary = backupCoordinator.getDataSummary()
+            val localBackups = backupCoordinator.listLocalBackups()
+
+            pairResult.onSuccess { (fileName, json) ->
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    dataSummary = summary,
+                    lastBackupTimestampMs = backupCoordinator.getLastSuccessfulBackupMs(),
+                    lastBackupFileName = backupCoordinator.getLastBackupFileName(),
+                    localBackups = localBackups,
+                    pendingExportJson = json,
+                    pendingExportFileName = fileName
+                )
+                onReady(fileName)
+            }.onFailure { err ->
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    errorMessage = err.message ?: "Could not prepare backup for export."
+                )
+            }
+        }
+    }
+
+    fun exportPendingBackupToUri(uri: android.net.Uri) {
+        val json = _backupUiState.value.pendingExportJson
+        val fileName = _backupUiState.value.pendingExportFileName ?: "missing-xi-backup.json"
+        if (json == null) {
+            _backupUiState.value = _backupUiState.value.copy(
+                errorMessage = "No backup data ready to export. Please try again."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Saving backup file...",
+                statusMessage = null,
+                errorMessage = null
+            )
+            val result = backupCoordinator.exportJsonToUri(uri, json)
+            result.onSuccess {
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    pendingExportJson = null,
+                    pendingExportFileName = null,
+                    statusMessage = "Exported $fileName outside app storage."
+                )
+            }.onFailure { err ->
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    pendingExportJson = null,
+                    pendingExportFileName = null,
+                    errorMessage = err.message ?: "Failed to save backup file."
+                )
+            }
+        }
+    }
+
+    fun clearPendingExport() {
+        _backupUiState.value = _backupUiState.value.copy(
+            pendingExportJson = null,
+            pendingExportFileName = null
+        )
+    }
+
+    fun shareLocalBackup(filePath: String, onLaunchIntent: (android.content.Intent) -> Unit) {
+        val result = backupCoordinator.buildShareIntent(filePath)
+        result.onSuccess { intent ->
+            onLaunchIntent(intent)
+        }.onFailure { err ->
+            _backupUiState.value = _backupUiState.value.copy(
+                errorMessage = err.message ?: "Unable to share this backup file."
+            )
+        }
+    }
+
+    fun inspectBackupFromUri(uri: android.net.Uri) {
+        if (_backupUiState.value.isBusy) return
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Validating backup file...",
+                statusMessage = null,
+                errorMessage = null
+            )
+            val readResult = backupCoordinator.readBackupFromUri(uri)
+            readResult.onSuccess { (displayName, content) ->
+                val preview = backupCoordinator.inspectBackupForRestore(
+                    jsonContent = content,
+                    fileName = displayName
+                )
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    restorePreview = preview,
+                    selectedRestoreMode = RestoreMode.REPLACE
+                )
+            }.onFailure { err ->
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    errorMessage = err.message ?: "Failed to read selected backup file."
+                )
+            }
+        }
+    }
+
+    fun inspectLocalBackupForRestore(filePath: String) {
+        if (_backupUiState.value.isBusy) return
+        viewModelScope.launch {
+            _backupUiState.value = _backupUiState.value.copy(
+                isBusy = true,
+                busyMessage = "Validating saved backup...",
+                statusMessage = null,
+                errorMessage = null
+            )
+            val readResult = backupCoordinator.readLocalBackupJson(filePath)
+            readResult.onSuccess { content ->
+                val preview = backupCoordinator.inspectBackupForRestore(
+                    jsonContent = content,
+                    fileName = java.io.File(filePath).name,
+                    sourceFilePath = filePath
+                )
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    restorePreview = preview,
+                    selectedRestoreMode = RestoreMode.REPLACE
+                )
+            }.onFailure { err ->
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    errorMessage = err.message ?: "Unable to read local backup file."
+                )
+            }
+        }
+    }
+
+    fun selectRestoreMode(mode: RestoreMode) {
+        _backupUiState.value = _backupUiState.value.copy(selectedRestoreMode = mode)
+    }
+
+    fun executeConfirmedRestore() {
+        val state = _backupUiState.value
+        val preview = state.restorePreview ?: return
+        if (state.isBusy) return
+        viewModelScope.launch {
+            _backupUiState.value = state.copy(
+                isBusy = true,
+                busyMessage = if (state.selectedRestoreMode == RestoreMode.REPLACE) {
+                    "Restoring backup transactionally..."
+                } else {
+                    "Merging compatible records..."
+                },
+                statusMessage = null,
+                errorMessage = null
+            )
+
+            val result = backupCoordinator.executeRestore(preview, state.selectedRestoreMode)
+            if (result.success) {
+                reloadCanonicalStateAfterRestore()
+                val summary = backupCoordinator.getDataSummary()
+                val localBackups = backupCoordinator.listLocalBackups()
+                val conflictSuffix = if (result.conflictsReported > 0) {
+                    " (${result.conflictsReported} conflict(s) safely reported)"
+                } else ""
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    restorePreview = null,
+                    dataSummary = summary,
+                    localBackups = localBackups,
+                    statusMessage = "${result.mode.label} complete: " +
+                        "${result.playersRestored} player(s), ${result.matchesRestored} match(es), " +
+                        "${result.tossesRestored} toss record(s)$conflictSuffix."
+                )
+            } else {
+                _backupUiState.value = _backupUiState.value.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    errorMessage = result.errorMessage ?: "Restore failed and was rolled back."
+                )
+            }
+        }
+    }
+
+    fun dismissRestorePreview() {
+        _backupUiState.value = _backupUiState.value.copy(restorePreview = null)
+    }
+
+    fun deleteLocalBackup(filePath: String) {
+        viewModelScope.launch {
+            val deleted = backupCoordinator.deleteLocalBackup(filePath)
+            val localBackups = backupCoordinator.listLocalBackups()
+            _backupUiState.value = _backupUiState.value.copy(
+                localBackups = localBackups,
+                statusMessage = if (deleted) "Local backup deleted." else null,
+                errorMessage = if (!deleted) "Could not delete the selected backup file." else null
+            )
+        }
+    }
+
+    fun setShowBackupInfoDialog(show: Boolean) {
+        _backupUiState.value = _backupUiState.value.copy(showBackupInfoDialog = show)
+    }
+
+    fun clearBackupMessages() {
+        _backupUiState.value = _backupUiState.value.copy(
+            statusMessage = null,
+            errorMessage = null
+        )
+    }
+
+    private suspend fun reloadCanonicalStateAfterRestore() {
+        fairnessSettings.value = loadFairnessSettings()
+        loadJokerHistory()
+        loadSavedPitchTheme()
+        latestSession.value = repository.getLatestSession()
+        matchHistoryStore.refreshHistory()
+        val players = repository.getAllPlayersSync()
+        val sessions = repository.getAllSessionsSync()
+        val rebuilt = BackupFormatEngine.rebuildPairCountsFromSessions(sessions, players)
+        teammatePairCounts.value = rebuilt.teammatePairCounts
+        opponentPairCounts.value = rebuilt.opponentPairCounts
     }
 }

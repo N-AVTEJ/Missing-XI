@@ -242,4 +242,85 @@ open class AppRepository(
     open suspend fun updateSession(session: SessionEntity) {
         sessionDao.updateSession(session)
     }
+
+    open suspend fun getAllTossesSync(): List<TossEntity> {
+        return tossDao.getAllTossesSync()
+    }
+
+    open suspend fun getAllLineupsSync(): List<LineupEntity> {
+        return lineupDao.getAllLineupsSync()
+    }
+
+    /**
+     * Atomically replaces all user-generated Room tables in a single SQLite transaction.
+     * If any write or [beforeCommitHook] throws, the entire transaction rolls back and the
+     * original database remains completely intact.
+     */
+    open suspend fun replaceAllDataTransactionally(
+        players: List<PlayerEntity>,
+        sessions: List<SessionEntity>,
+        tosses: List<TossEntity>,
+        lineups: List<LineupEntity>,
+        beforeCommitHook: suspend () -> Unit = {}
+    ) {
+        val action: suspend () -> Unit = {
+            tossDao.clearAllTosses()
+            sessionDao.clearAllSessions()
+            playerDao.clearAllPlayers()
+            lineupDao.clearAllLineups()
+
+            if (players.isNotEmpty()) {
+                playerDao.upsertPlayers(players)
+            }
+            if (sessions.isNotEmpty()) {
+                sessionDao.insertSessions(sessions.map { it.copy(id = 0) })
+            }
+            if (tosses.isNotEmpty()) {
+                tossDao.insertTosses(tosses.map { it.copy(id = 0) })
+            }
+            if (lineups.isNotEmpty()) {
+                lineupDao.insertLineups(lineups.map { it.copy(id = 0) })
+            }
+            beforeCommitHook()
+        }
+        if (database != null) {
+            database.withTransaction { action() }
+        } else {
+            action()
+        }
+    }
+
+    /**
+     * Atomically merges new compatible records into Room tables in a single SQLite transaction.
+     * Existing records remain preserved; if any write or [beforeCommitHook] throws, the entire
+     * transaction rolls back cleanly.
+     */
+    open suspend fun applyMergeTransactionally(
+        newPlayers: List<PlayerEntity>,
+        newSessions: List<SessionEntity>,
+        newTosses: List<TossEntity>,
+        newLineups: List<LineupEntity>,
+        beforeCommitHook: suspend () -> Unit = {}
+    ) {
+        val action: suspend () -> Unit = {
+            if (newPlayers.isNotEmpty()) {
+                playerDao.upsertPlayers(newPlayers)
+            }
+            if (newSessions.isNotEmpty()) {
+                sessionDao.insertSessions(newSessions.map { it.copy(id = 0) })
+            }
+            if (newTosses.isNotEmpty()) {
+                tossDao.insertTosses(newTosses.map { it.copy(id = 0) })
+            }
+            if (newLineups.isNotEmpty()) {
+                lineupDao.insertLineups(newLineups.map { it.copy(id = 0) })
+            }
+            beforeCommitHook()
+        }
+        if (database != null) {
+            database.withTransaction { action() }
+        } else {
+            action()
+        }
+    }
 }

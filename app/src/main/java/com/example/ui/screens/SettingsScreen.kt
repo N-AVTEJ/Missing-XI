@@ -33,7 +33,10 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: AppViewModel) {
+fun SettingsScreen(
+    viewModel: AppViewModel,
+    onNavigateToBackupRestore: () -> Unit = {}
+) {
     val firebaseService = viewModel.firebaseService
     val currentUser by firebaseService.currentUser.collectAsState()
     val syncStatus by firebaseService.syncStatus.collectAsState()
@@ -70,6 +73,62 @@ fun SettingsScreen(viewModel: AppViewModel) {
                     viewModel = viewModel,
                     fairnessSettings = fairnessSettings
                 )
+            }
+
+            // 1b. Data Backup, Export & Restore Card
+            item {
+                GlassyCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_backup_restore_card"),
+                    cornerRadius = 24
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Backup,
+                                    contentDescription = "Data Backup & Restore",
+                                    tint = NeonGreen,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Data Backup & Restore",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    )
+                                    Text(
+                                        text = "Versioned JSON export, preview & safe restore",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Create verified backups of your players, matches, toss history, pair history, and fairness settings. Export outside app storage to recover after uninstall.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.LightGray,
+                            lineHeight = 16.sp
+                        )
+                        NeonButton(
+                            text = "Open Backup & Restore",
+                            onClick = onNavigateToBackupRestore,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_backup_restore_btn"),
+                            glowingColor = NeonGreen
+                        )
+                    }
+                }
             }
 
             item {
@@ -229,7 +288,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                         .background(if (isSelected) accentColor.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.02f))
-                                        .clickable { viewModel.pitchThemeColor.value = colorName }
+                                        .clickable { viewModel.updatePitchThemeColor(colorName) }
                                         .padding(vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {

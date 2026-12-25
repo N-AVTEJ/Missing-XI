@@ -48,6 +48,12 @@ interface SessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSession(session: SessionEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSessions(sessions: List<SessionEntity>)
+
     @Update
     suspend fun updateSession(session: SessionEntity)
+
+    @Query("DELETE FROM sessions")
+    suspend fun clearAllSessions()
 }

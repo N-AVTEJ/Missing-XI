@@ -19,6 +19,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
 
     companion object {
+        const val SCHEMA_VERSION = 11
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 

@@ -12,6 +12,9 @@ interface TossDao {
     @Query("SELECT * FROM tosses ORDER BY timestamp DESC")
     fun getAllTosses(): Flow<List<TossEntity>>
 
+    @Query("SELECT * FROM tosses ORDER BY timestamp ASC, attemptNumber ASC, id ASC")
+    suspend fun getAllTossesSync(): List<TossEntity>
+
     @Query("SELECT * FROM tosses WHERE matchId = :matchId ORDER BY attemptNumber ASC, timestamp ASC")
     fun getTossesForMatch(matchId: String): Flow<List<TossEntity>>
 
@@ -26,6 +29,9 @@ interface TossDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertToss(toss: TossEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTosses(tosses: List<TossEntity>)
 
     @Query("DELETE FROM tosses WHERE matchId = :matchId")
     suspend fun deleteTossesByMatchId(matchId: String): Int

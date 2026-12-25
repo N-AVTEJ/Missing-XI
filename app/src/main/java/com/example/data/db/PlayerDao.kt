@@ -43,6 +43,12 @@ interface PlayerDao {
     @Query("UPDATE players SET isArchived = :isArchived, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setPlayerArchived(id: String, isArchived: Boolean, updatedAt: Long): Int
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlayers(players: List<PlayerEntity>)
+
     @Query("DELETE FROM players WHERE id = :id")
     suspend fun deletePlayerById(id: String)
+
+    @Query("DELETE FROM players")
+    suspend fun clearAllPlayers()
 }

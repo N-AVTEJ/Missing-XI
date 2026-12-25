@@ -225,7 +225,20 @@ fun MainNavigationContainer() {
           )
         }
         composable("settings") {
-          SettingsScreen(viewModel = viewModel)
+          SettingsScreen(
+              viewModel = viewModel,
+              onNavigateToBackupRestore = {
+                  navController.navigate("backupRestore") {
+                      launchSingleTop = true
+                  }
+              }
+          )
+        }
+        composable("backupRestore") {
+          BackupRestoreScreen(
+              viewModel = viewModel,
+              onNavigateBack = { navController.popBackStack() }
+          )
         }
       }
     }
